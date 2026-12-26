@@ -27,6 +27,8 @@ export class Sync {
     if (!c && f.size) c = (await this.req(this.url('/git/blobs/' + f.sha))).content; // filer over 1 MB
     return JSON.parse(fromB64(c)).docs || {};
   }
+  async list(dir) { try { const l = await this.req(this.url('/contents/' + dir)); return Array.isArray(l) ? l : []; } catch (e) { if (e.code === 'missing') return []; throw e; } }
+  async text(path) { return fromB64((await this.req(this.url('/contents/' + path))).content); }
   async write(docs) {
     const body = { message: 'Opdatér planner', content: toB64(JSON.stringify({ v: 1, docs })) };
     if (this.sha) body.sha = this.sha;

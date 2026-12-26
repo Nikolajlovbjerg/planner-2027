@@ -1,5 +1,6 @@
 import { Store, iso, parse, add, dow, monday, diff, today, range, isoWeek, uid, clamp, merge } from './core.js';
 import { Sync } from './sync.js';
+import { importSleep } from './health.js';
 import { scene, wheel, widgets, drawWidget, vignette, icon, mark, esc as e } from './art.js';
 
 const LS = { docs: 'p27:docs', sync: 'p27:sync', theme: 'p27:theme' };
@@ -27,7 +28,7 @@ const goalOpts = () => [['', 'Intet mål'], ...goals().map(g => [g.id, g.title])
 const areaOpts = () => S.list('area').map(a => [a.id, a.name]);
 
 /* ---------- Synkronisering ---------- */
-let syncT, syncing = false, syncAgain = false;
+let syncT, syncing = false, syncAgain = false, hkAt = 0;
 function setSync(s, t) { syncState = { s, t }; for (const b of $$('[data-sync]')) { b.dataset.sync = s; const l = $('.sync-t', b); if (l) l.textContent = t; b.setAttribute('aria-label', 'Synkronisering: ' + t); } }
 function queueSync(ms = 2500) { if (!sync) return; clearTimeout(syncT); if (syncState.s !== 'busy') setSync('wait', 'Gemt her, venter på synk'); syncT = setTimeout(doSync, ms); }
 async function doSync() {
@@ -37,7 +38,8 @@ async function doSync() {
   try {
     await sync.run(() => S.docs, d => { S.replace(d); save(LS.docs, d); softRender(); });
     setSync('ok', 'Synkroniseret kl. ' + new Date().toLocaleTimeString('da-DK', { hour: '2-digit', minute: '2-digit' }));
-  } catch (x) { setSync(x.code === 'offline' ? 'off' : 'err', x.message); }
+    if (Date.now() - hkAt > 3e5) { hkAt = Date.now(); const n = await importSleep(sync, S); if (n) { softRender(); toast('Søvn hentet fra Apple Health.'); } }
+  } catch (x) { hkAt = 0; setSync(x.code === 'offline' ? 'off' : 'err', x.message); }
   syncing = false;
   if (syncAgain) { syncAgain = false; queueSync(300); }
 }
@@ -215,7 +217,7 @@ function toast(t, undo) { const x = $('#toast'); x.innerHTML = `<span>${e(t)}</s
 const sheet = $('#sheet'); let formSave = null;
 function open(t, html) { sheet.innerHTML = `<div class="sheet"><div class="sh"><h2 id="sht">${t}</h2>${btn('close', icon.close, 'aria-label="Luk"', 'ib')}</div>${html}</div>`; if (!sheet.open) sheet.showModal(); sheet.scrollTop = 0; }
 const close = () => { if (sheet.open) sheet.close(); };
-sheet.addEventListener('close', () => { formSave = null; sheet.innerHTML = ''; if (pendingRender) render(); });
+sheet.addEventListener('close', () => { if (sheet.open) return; /* et nyt ark kan være åbnet i mellemtiden */ formSave = null; sheet.innerHTML = ''; if (pendingRender) render(); });
 sheet.addEventListener('click', ev => { if (ev.target === sheet) close(); });
 function field(f, v) {
   const id = 'x-' + f.k, val = v ?? f.def ?? '';
@@ -284,7 +286,7 @@ function goalSheet(id) {
   ${g.mode === 'steps' ? `<h3>Trin</h3><ul class="rows">${g.steps.map((s, i) => `<li class="row" data-on="${s.done}"><button type="button" class="chk" data-a="step" data-id="${e(id)}" data-i="${i}" data-sheet="1" aria-pressed="${s.done}" aria-label="${e(s.t)}">${mark}</button><b class="txt">${e(s.t)}</b></li>`).join('')}</ul>` : ''}
   <h3>Milepæle</h3>${ms.length ? `<ul class="rows">${ms.map(msRow).join('')}</ul>` : '<p class="mut">Ingen endnu.</p>'}
   <h3>Handlinger</h3><ul class="plain">${acts.map(a => `<li>${btn('editAct', e(a.title), `data-id="${e(a.id)}"`, 'link')} <span class="mut">${a.days.length === 7 ? 'hver dag' : a.days.map(d => DAYS[d - 1].slice(0, 3).toLowerCase()).join(', ')}</span></li>`).join('')}${next.map(t => `<li>${btn('editTask', e(t.title), `data-id="${e(t.id)}"`, 'link')} <span class="mut">${fmt(t.date, { day: 'numeric', month: 'short' })}</span></li>`).join('') || (acts.length ? '' : '<li class="mut">Ingen endnu.</li>')}</ul>
-  ${logs.length ? `<h3>Historik</h3><ul class="plain logs">${logs.map(l => `<li><span>${fmt(l.date)}${l.src ? ', ' + e(l.src) : ''}</span><b>${num(l.v)}</b>${l.src ? '' : btn('delLog', icon.close, `data-id="${e(l.id)}" data-g="${e(id)}" aria-label="Slet ${num(l.v)} fra ${fmt(l.date)}"`, 'ib')}</li>`).join('')}</ul>` : ''}`);
+  ${logs.length ? `<h3>Historik</h3><ul class="plain logs">${logs.map(l => `<li><span>${fmt(l.date)}${l.src ? ', ' + e(l.src) : ''}</span><b>${num(l.v)}</b>${l.src && !l.hk ? '' : btn('delLog', icon.close, `data-id="${e(l.id)}" data-g="${e(id)}" aria-label="Slet ${num(l.v)} fra ${fmt(l.date)}"`, 'ib')}</li>`).join('')}</ul>` : ''}`);
   $$('[data-w]', sheet).forEach(x => x.style.setProperty('--w', x.dataset.w));
 }
 function itemSheet(d) {
@@ -317,10 +319,12 @@ async function connect(f) {
     S.replace(S.docs); save(LS.docs, S.docs); save(LS.sync, c); sync = s; close(); render(); setSync('ok', 'Synkroniseret'); toast('Forbundet. Dine ændringer følger med på alle enheder.');
   } catch (x) { S.replace(load(LS.docs, {})); er.textContent = x.message; b.textContent = 'Forbind'; }
 }
+const hk = () => { const l = S.list('hk').sort((a, b) => a.id < b.id ? 1 : -1)[0]; return !l ? 'Der er ikke modtaget søvn endnu.' : l.v ? `Senest modtaget: <strong>${num(l.v)} timer</strong> for natten til ${fmt(l.id)}.` : `Natten til ${fmt(l.id)} kunne ikke bruges. ${e(l.e)}`; };
 function settings() {
   const th = load(LS.theme, 'auto');
   open('Indstillinger', `<h3>Udseende</h3>${seg('theme', th, [['auto', 'Automatisk'], ['light', 'Lys'], ['dark', 'Mørk']], 'Udseende')}
   <h3>Synkronisering</h3><p class="syncline" data-sync="${syncState.s}"><i></i><span class="sync-t">${e(syncState.t)}</span></p>${sync ? `<div class="acts">${btn('syncNow', 'Synkronisér nu')}${btn('newKey', 'Skift nøgle')}${btn('disconnect', 'Afbryd på denne enhed')}</div>` : connectForm()}
+  ${sync ? `<h3>Apple Health</h3><p>${hk()}</p><p class="mut">Søvnen sendes af en genvej på din iPhone. Et tal, du selv logger, bliver ikke overskrevet.</p>` : ''}
   <h3>Ugens mål</h3><div class="fld"><label for="tg">Score, du sigter efter: <output id="tgo">${target()}</output> %</label><input type="range" id="tg" min="50" max="100" step="5" value="${target()}" data-c="target"></div>
   <h3>Sikkerhedskopi</h3><div class="acts">${btn('export', 'Hent kopi')}${btn('import', 'Åbn kopi')}</div><p class="mut">En kopi flettes med det, du har. Den nyeste ændring vinder.</p>
   <h3>Få den som app</h3><p><strong>iPhone:</strong> Åbn siden i Safari, tryk Del, og vælg Føj til hjemmeskærm.</p><p><strong>Mac:</strong> Åbn siden i Safari, og vælg Arkiv, Føj til Dock.</p>`);
@@ -351,7 +355,7 @@ const A = {
   revWeek(d) { const w = ui.revWeek || (today() < firstDay() ? firstDay() : monday(add(today(), -2))); ui.revWeek = add(w, 7 * d.v); render(); }, openRev(d) { ui.rev = 'uge'; ui.revWeek = d.v; render(); scrollTo(0, 0); },
   rate(d) { const g = S.get(d.k)?.goals || {}; S.patch(d.k, { goals: { ...g, [d.id]: g[d.id] === +d.v ? 0 : +d.v } }); render(); },
   focusTasks(d) { flush(); const f = S.get(d.k)?.focus || [], old = [0, 1, 2].map(i => S.get(`task:f-${d.w}-${i}`)); if (!f.some(x => x?.trim())) return toast('Skriv mindst én ting først.'); f.forEach((t, i) => { const k = `task:f-${d.w}-${i}`; if (t?.trim()) S.put(k, { goal: '', low: '', ...(S.get(k) || { date: add(d.w, 7 + i * 2) }), title: t.trim() }); else S.del(k); }); render(); toast('Lagt i næste uge', () => old.forEach((o, i) => o ? S.put(`task:f-${d.w}-${i}`, o) : S.del(`task:f-${d.w}-${i}`))); },
-  formDel: () => sheet.onDel?.(), theme(d) { save(LS.theme, d.v); theme(); settings(); }, syncNow: () => doSync(), newKey() { open('Skift nøgle', connectForm()); },
+  formDel: () => sheet.onDel?.(), theme(d) { save(LS.theme, d.v); theme(); settings(); }, syncNow: () => { hkAt = 0; doSync(); }, newKey() { open('Skift nøgle', connectForm()); },
   disconnect() { open('Afbryd på denne enhed?', `<p>Nøglen fjernes fra enheden. Dine data bliver liggende både her og på GitHub.</p><div class="acts">${btn('disconnectYes', 'Afbryd', '', 'btn pri')}${btn('settings', 'Behold')}</div>`); },
   disconnectYes() { localStorage.removeItem(LS.sync); sync = null; setSync('local', 'Kun på denne enhed'); close(); },
   blank() { blank(); render(); },
